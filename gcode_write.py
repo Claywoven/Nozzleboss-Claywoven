@@ -11,6 +11,13 @@ HOP_CLEARANCE = 10.0
 HOP_MIN_TRAVEL = 1.0
 # Filament cross-section in mm², 1 mm of 1.75 mm filament (0.875² * pi).
 FILAMENT_AREA = 2.405281875
+FILAMENT_DIAMETER = 1.75
+# How far a slicer's filament diameter may be from 1.75 mm: people enter a
+# measured one (1.72 mm), which still is 1.75 mm filament.
+DIAMETER_TOLERANCE = 0.15
+# "; filament_diameter = 1.75,1.75" in a slicer's settings, or
+# "; filament_diameter: 1.75" in its header.
+_DIAMETER = re.compile(r'^[ \t]*;[ \t]*filament_diameter[ \t]*[=:](.*)$', re.M)
 
 # The move lines need absolute positioning and relative extrusion. They are
 # set after the start G-code, whatever it (or a macro it calls) left, and
@@ -101,6 +108,17 @@ _COMMAND = re.compile(r'([GMT])(\d+(?:\.\d+)?)')
 _WORD = re.compile(r'([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))')
 # Commands after which the nozzle's Z is unknown (homing, probing, levelling).
 _Z_UNKNOWN = {'G28', 'G29', 'G29.1', 'G29.2', 'G30', 'G34', 'G380'}
+
+
+def other_filament(text):
+    """The first filament diameter (mm) stated in a slicer's settings
+    comments in text that isn't 1.75 mm filament, or None. E is worked out
+    for 1.75 mm, so another size would extrude the wrong amount."""
+    for line in _DIAMETER.findall(text):
+        for value in re.findall(r'\d+(?:\.\d+)?', line):
+            if abs(float(value) - FILAMENT_DIAMETER) > DIAMETER_TOLERANCE:
+                return float(value)
+    return None
 
 
 def scan_printed(text, z=None, relative_e=False):

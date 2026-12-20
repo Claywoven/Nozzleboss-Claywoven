@@ -2,7 +2,7 @@ bl_info = {
     "name": "NozzleBoss (Claywoven Fork)",
     "description": "Exports Geometry Nodes tool paths to G-code",
     "author": "Jasper - Claywoven (based on Heinz Löpmeier's nozzleboss)",
-    "version": (0, 2, 1),
+    "version": (0, 3, 0),
     "blender": (5, 2, 0),   # the GN viewport overlay needs 5.2+
     "location": "3D View > nozzleboss",
     "category": "Import-Export"
@@ -11,16 +11,19 @@ bl_info = {
 
 
 # Dependency order: each module only imports the ones above it.
-_MODULES = ("attributes", "colormaps", "draw_cache", "gcode_write", "node_tree", "gcode_source",
-            "mesh_read", "overlay", "printer", "legacy", "settings", "export", "panel")
+_MODULES = ("attributes", "colormaps", "draw_cache", "gcode_write", "bambu_3mf", "node_tree",
+            "gcode_source", "mesh_read", "overlay", "printer", "legacy", "settings", "export", "panel")
 
 if "bpy" in locals():
     import importlib
     for _name in _MODULES:
-        importlib.reload(globals()[_name])
+        if _name in globals():
+            importlib.reload(globals()[_name])
+        else:  # new since the version this one is installed over
+            importlib.import_module(f".{_name}", __package__)
 else:
-    from . import (attributes, colormaps, draw_cache, gcode_write, node_tree, gcode_source,
-                   mesh_read, overlay, printer, legacy, settings, export, panel)
+    from . import (attributes, colormaps, draw_cache, gcode_write, bambu_3mf, node_tree,
+                   gcode_source, mesh_read, overlay, printer, legacy, settings, export, panel)
 
 import bpy
 

@@ -21,3 +21,8 @@ desktop.ini
 .devcontainer/
 # Large test files: moved between computers by hand, never committed
 Design/large files/
+
+# Generated G-code and .blend output (large; regenerate instead of committing)
+gcode files/
+shop downloads/
+patreon downloads/
