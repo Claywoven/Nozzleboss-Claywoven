@@ -9,10 +9,10 @@ import numpy as np
 from bpy.props import BoolProperty
 from bpy.types import Operator
 
-from . import gcode_source, legacy
+from . import bambu_3mf, gcode_source, legacy
 from .attributes import (END_G_CODE, EXPORT_SETTINGS, RETRACT_G_CODE, START_G_CODE, TOOL_PATH,
                          UNRETRACT_G_CODE)
-from .gcode_write import scan_printed, write_path_moves
+from .gcode_write import other_filament, scan_printed, write_path_moves
 from .mesh_read import read_object_moves
 from .printer import build_height, export_settings, find_printer, helper_tag, is_printer
 
@@ -85,7 +85,8 @@ def export_gcode(context, operator=None):
     start of the name first, else lowest last move first). Works from the
     printer too. Stops unless the printer has Start_G_code and End_G_code.
     Long travels retract with the printer's Retract_G_code / Unretract_G_code,
-    or not at all without them.
+    or not at all without them. A Bambu Lab printer (by the settings in its
+    start code) gets a .gcode.3mf, any other a plain .gcode.
 
     LEGACY: a mesh with no printer and no tool_path is exported alone from
     its colour attributes, with the Start/End text blocks."""
@@ -99,6 +100,7 @@ def export_gcode(context, operator=None):
 
 
     output_path = bpy.path.abspath("//") + bpy.path.basename(filename) + ".gcode"
+    bambu = False  # LEGACY always writes plain .gcode
 
     obj = context.active_object
     if helper_tag(obj):
@@ -136,6 +138,11 @@ def export_gcode(context, operator=None):
             raise ValueError(f"No Start / End code: the {' and '.join(empty)} "
                              f"String{'s' if len(empty) > 1 else ''} on the printer "
                              f"'{printer.name}' {'are' if len(empty) > 1 else 'is'} empty")
+        diameter = other_filament(start_code)
+        if diameter is not None:
+            raise ValueError(f"The {START_G_CODE} on the printer '{printer.name}' is for {diameter:g} mm "
+                             f"filament, but the export only supports 1.75 mm: it would extrude the "
+                             f"wrong amount")
         retraction = gcode_source.retraction(printer)
         if retraction is None:
             notes.append(f"no retraction (no {RETRACT_G_CODE} / {UNRETRACT_G_CODE} on the printer)")
@@ -161,6 +168,7 @@ def export_gcode(context, operator=None):
             notes += order_notes
             warnings += order_warnings
         end_lift = True
+        bambu = bambu_3mf.is_bambu(start_code)
         # Print moves in the start code (a sliced thread or connector) count as
         # printed, so the hops lift above them instead of into them.
         start = scan_printed(start_code)
@@ -181,11 +189,19 @@ def export_gcode(context, operator=None):
     _txt = [start_code + '\n']
     write_path_moves(_txt, runs, travel_speed, retraction, max_z, end_lift, start)
     _txt.append('\n' + end_code)
+    data = ''.join(_txt)
+    if bambu:
+        try:
+            data = bambu_3mf.wrap(data)
+            output_path += ".3mf"
+        except bambu_3mf.WrapError as e:
+            warnings.append(f"plain .gcode, not the .gcode.3mf Bambu Lab printers need: {e}")
 
     # Opened only once the G-code is built, so a failed export leaves an
     # existing file untouched.
     try:
-        gcode_txt = open(output_path, "w")
+        with open(output_path, "wb" if isinstance(data, bytes) else "w") as f:
+            f.write(data)
     except PermissionError:
         if operator:
             operator.report({'ERROR'}, f"Could not write file — is it open in another program? {output_path}")
@@ -194,10 +210,7 @@ def export_gcode(context, operator=None):
         if operator:
             operator.report({'ERROR'}, f"File write failed: {e}")
         return {'CANCELLED'}
-    gcode_txt.write(''.join(_txt))
-    gcode_txt.close()
 
-    
     if operator:
         detail = "; ".join(warnings + notes)
         if warnings:

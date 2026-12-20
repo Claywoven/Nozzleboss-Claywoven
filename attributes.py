@@ -30,7 +30,7 @@ WRAPPER_TAG = "wrapper"            # the wrapper mesh the path is shaped on
 PROFILE_TAG = "profile"            # the profile curve
 HELPER_TAGS = (WRAPPER_TAG, PROFILE_TAG)
 LINE_WIDTH = "line_width"          # POINT float, mm
-PRINT_SPEED = "print_speed"        # POINT int, mm/s
+PRINT_SPEED = "print_speed"        # POINT float, mm/s
 TRAVEL_SPEED = "travel_speed"      # POINT int, mm/s
 
 # Combine Bundle inputs read from String nodes

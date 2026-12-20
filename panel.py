@@ -65,9 +65,12 @@ class NOZZLEBOSS_PT_Panel(bpy.types.Panel):
 
     @staticmethod
     def minmax_text(minmax, integer):
+        """"min  -  max", or one number when both read the same."""
         if integer:
-            return f"{round(minmax[0])}  -  {round(minmax[1])}"
-        return f"{minmax[0]:.3f}  -  {minmax[1]:.3f}"
+            low, high = str(round(minmax[0])), str(round(minmax[1]))
+        else:
+            low, high = f"{minmax[0]:.3f}", f"{minmax[1]:.3f}"
+        return low if low == high else f"{low}  -  {high}"
 
     def draw_summary_row(self, col, row):
         """draw_report_row for the whole print: min - max over every object

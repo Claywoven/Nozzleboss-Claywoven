@@ -28,7 +28,7 @@ from bpy.types import Operator, PropertyGroup
 from bpy.props import FloatVectorProperty, PointerProperty, StringProperty
 
 from . import colormaps, draw_cache
-from .attributes import FAN_VALUE, FLOW_VALUE, SPEED_VALUE, mask_of_value
+from .attributes import FAN_VALUE, FLOW_VALUE, SPEED_VALUE, masked_stages, mask_of_value
 from . import attributes
 from .mesh_read import read_boolean_attribute, read_scalar_attribute
 
@@ -37,7 +37,7 @@ OVERLAY_ATTR = attributes.OVERLAY_ATTR
 NODE_GROUP = attributes.OVERLAY_NODE_GROUP
 # Bumped whenever the node layout changes, so a group left over in a saved
 # file from an older version of the add-on is rebuilt rather than trusted.
-NODE_GROUP_VERSION = 4
+NODE_GROUP_VERSION = 6
 MODIFIER = attributes.OVERLAY_MODIFIER
 
 # Inferno bottoms out near black, so the lowest values would vanish against the
@@ -63,6 +63,12 @@ INTEGER_ATTRIBUTES = {name for name, _, _, integer in ATTRIBUTES if integer}
 # Masked overlays (staging group values, attributes.masked_stages) are discovered on the mesh
 # rather than listed here. Only the faces their mask selects are coloured, and
 # the colour range is fitted to their values instead of being fixed.
+
+# Where a masked overlay is the same on every face, there is no range to fit,
+# so each button gets its own point on the ramp instead (0 = lowest colour,
+# 1 = highest), in panel order, repeating after the last. Clicking between
+# constant overlays then changes the colour.
+CONSTANT_SPOTS = (0.5, 0.95, 0.15, 0.75, 0.3, 0.62)
 
 # Faces outside the mask are painted this colour.
 UNMASKED_COLOUR = (1.0, 1.0, 1.0, 1.0)
@@ -191,6 +197,8 @@ N_STAT = "NB Range"
 N_RANGE_LOW = "NB From Min"
 N_RANGE_HIGH = "NB From Max"
 N_COLOUR = "NB Colour"
+N_PAD_BELOW = "NB Pad Below"
+N_PAD_ABOVE = "NB Pad Above"
 
 
 def _build_nodes(node_group):
@@ -225,11 +233,28 @@ def _build_nodes(node_group):
     stat = new("GeometryNodeAttributeStatistic", N_STAT, (-760, -60))
     stat.data_type = 'FLOAT'
     stat.domain = 'FACE'
+    # A value that is the same on every face (min == max) is placed at a
+    # chosen point t on the ramp: the fitted ends move out to v - 2t and
+    # v + 2(1 - t). configure_node_group sets the two pad factors (0 unless
+    # both ends are fitted, so a fixed end keeps its meaning).
+    span = new("ShaderNodeMath", "Span", (-760, 120))
+    span.operation = 'SUBTRACT'
+    collapsed = new("ShaderNodeMath", "Collapsed", (-560, 120))
+    collapsed.operation = 'LESS_THAN'
+    collapsed.inputs[1].default_value = 1e-6
+    pad_below = new("ShaderNodeMath", N_PAD_BELOW, (-380, 200))
+    pad_below.operation = 'MULTIPLY'
+    pad_above = new("ShaderNodeMath", N_PAD_ABOVE, (-380, 120))
+    pad_above.operation = 'MULTIPLY'
+    pad_low = new("ShaderNodeMath", "Pad Low", (-560, -60))
+    pad_low.operation = 'SUBTRACT'
+    pad_high = new("ShaderNodeMath", "Pad High", (-560, 60))
+    pad_high.operation = 'ADD'
     # A zero-width range would divide by zero inside Map Range.
-    nudge = new("ShaderNodeMath", "Nudge", (-560, -60))
+    nudge = new("ShaderNodeMath", "Nudge", (-380, -140))
     nudge.operation = 'ADD'
     nudge.inputs[1].default_value = 1e-6
-    widen = new("ShaderNodeMath", "Widen", (-380, -60))
+    widen = new("ShaderNodeMath", "Widen", (-200, -60))
     widen.operation = 'MAXIMUM'
 
     low = new("GeometryNodeSwitch", N_RANGE_LOW, (-380, -260))
@@ -256,10 +281,19 @@ def _build_nodes(node_group):
     links.new(realize.outputs["Geometry"], stat.inputs["Geometry"])
     links.new(select.outputs["Boolean"], stat.inputs["Selection"])
     links.new(_enabled_output(named, "Attribute"), _enabled_input(stat, "Attribute"))
-    links.new(_enabled_output(stat, "Min"), nudge.inputs[0])
-    links.new(_enabled_output(stat, "Max"), widen.inputs[0])
+    links.new(_enabled_output(stat, "Max"), span.inputs[0])
+    links.new(_enabled_output(stat, "Min"), span.inputs[1])
+    links.new(span.outputs["Value"], collapsed.inputs[0])
+    links.new(collapsed.outputs["Value"], pad_below.inputs[0])
+    links.new(collapsed.outputs["Value"], pad_above.inputs[0])
+    links.new(_enabled_output(stat, "Min"), pad_low.inputs[0])
+    links.new(pad_below.outputs["Value"], pad_low.inputs[1])
+    links.new(_enabled_output(stat, "Max"), pad_high.inputs[0])
+    links.new(pad_above.outputs["Value"], pad_high.inputs[1])
+    links.new(pad_low.outputs["Value"], nudge.inputs[0])
+    links.new(pad_high.outputs["Value"], widen.inputs[0])
     links.new(nudge.outputs["Value"], widen.inputs[1])
-    links.new(_enabled_output(stat, "Min"), _enabled_input(low, "True"))
+    links.new(pad_low.outputs["Value"], _enabled_input(low, "True"))
     links.new(widen.outputs["Value"], _enabled_input(high, "True"))
 
     links.new(_enabled_output(named, "Attribute"), _enabled_input(map_range, "Value"))
@@ -275,7 +309,8 @@ def _build_nodes(node_group):
     links.new(_enabled_output(colour, "Output"), _enabled_input(store, "Value"))
 
 
-def configure_node_group(node_group, attr_name, low, high, colormap, mask_name=None):
+def configure_node_group(node_group, attr_name, low, high, colormap, mask_name=None,
+                         spot=0.5):
     """Drive the overlay from node defaults rather than modifier inputs.
 
     A Named Attribute node whose Name comes from a group input socket reads as
@@ -284,6 +319,8 @@ def configure_node_group(node_group, attr_name, low, high, colormap, mask_name=N
 
     With a mask, both range constants are ignored. Otherwise an end given as
     None is fitted: its switch takes the live min or max of the faces instead.
+    When both ends are fitted and every face has the same value, it is drawn
+    at spot on the ramp (0 lowest, 1 highest).
     """
     nodes = node_group.nodes
     masked = mask_name is not None
@@ -293,6 +330,9 @@ def configure_node_group(node_group, attr_name, low, high, colormap, mask_name=N
     nodes[N_MASK].inputs["Name"].default_value = mask_name or ""
     # OR-ing with True selects every face when there is no mask.
     nodes[N_SELECT].inputs[1].default_value = not masked
+    both_fitted = fit_low and fit_high
+    nodes[N_PAD_BELOW].inputs[1].default_value = 2.0 * spot if both_fitted else 0.0
+    nodes[N_PAD_ABOVE].inputs[1].default_value = 2.0 * (1.0 - spot) if both_fitted else 0.0
     low = 0.0 if low is None else low
     high = 1.0 if high is None else high
     if not (fit_low or fit_high) and high - low < 1e-9:
@@ -324,7 +364,7 @@ def apply_ramp(node_group, colormap):
 # ---------------------------------------------------------------- display modifier
 
 
-def add_display_modifier(obj, attr_name, low, high, colormap, mask_name=None):
+def add_display_modifier(obj, attr_name, low, high, colormap, mask_name=None, spot=0.5):
     node_group = ensure_node_group(colormap)
     # modifiers.new() makes the new modifier active, which drags the node
     # editor away from whatever tree the user was working on.
@@ -339,14 +379,15 @@ def add_display_modifier(obj, attr_name, low, high, colormap, mask_name=None):
     modifier.show_manage_panel = False
     if previous_active is not None and previous_active != modifier:
         obj.modifiers.active = previous_active
-    update_display_modifier(obj, attr_name, low, high, colormap, mask_name)
+    update_display_modifier(obj, attr_name, low, high, colormap, mask_name, spot)
 
 
-def update_display_modifier(obj, attr_name, low, high, colormap, mask_name=None):
+def update_display_modifier(obj, attr_name, low, high, colormap, mask_name=None, spot=0.5):
     modifier = obj.modifiers.get(MODIFIER)
     if modifier is None or modifier.node_group is None:
         return
-    configure_node_group(modifier.node_group, attr_name, low, high, colormap, mask_name)
+    configure_node_group(modifier.node_group, attr_name, low, high, colormap, mask_name,
+                         spot)
     obj.update_tag()
 
 
@@ -518,13 +559,24 @@ def _target_object(context):
     return obj if obj and obj.type == 'MESH' else None
 
 
+def constant_spot(mesh, attr_name):
+    """Where on the ramp attr_name is drawn if it is the same on every face:
+    the CONSTANT_SPOTS entry for its place among the staging group values
+    the panel lists."""
+    values = [attr for stage in masked_stages(mesh) for _, attr in stage.values] if mesh else []
+    index = values.index(attr_name) if attr_name in values else 0
+    return CONSTANT_SPOTS[index % len(CONSTANT_SPOTS)]
+
+
 def enable(context, obj, attr_name):
     settings = context.scene.nozzleboss
     low, high = RANGES.get(attr_name) or (None, None)
-    mask_name = mask_of_value(evaluated_mesh(obj), attr_name)
+    mesh = evaluated_mesh(obj)
+    mask_name = mask_of_value(mesh, attr_name)
 
     clear_overlay_colour(obj)  # an older version's bake
-    add_display_modifier(obj, attr_name, low, high, COLORMAP, mask_name)
+    add_display_modifier(obj, attr_name, low, high, COLORMAP, mask_name,
+                         constant_spot(mesh, attr_name))
     activate_overlay_colour(obj)
     if not overlay_is_displayed(obj):
         remove_display_modifier(obj)
@@ -728,11 +780,17 @@ def draw_overlay_settings(layout, context):
         lambda: overlay_range(bpy.data.objects.get(settings.overlay_object), active))
     fmt = "%d" if integer else "%.2f"
     column.label(text="Overlay Range:")
-    ends = column.split(factor=0.5)
-    ends.label(text="?" if low is None else fmt % low)
-    right = ends.row()
-    right.alignment = 'RIGHT'
-    right.label(text="?" if high is None else fmt % high)
+    if low is not None and high is not None and fmt % low == fmt % high:
+        # One value everywhere: no range to show.
+        single = column.row()
+        single.alignment = 'CENTER'
+        single.label(text=fmt % low)
+    else:
+        ends = column.split(factor=0.5)
+        ends.label(text="?" if low is None else fmt % low)
+        right = ends.row()
+        right.alignment = 'RIGHT'
+        right.label(text="?" if high is None else fmt % high)
     draw_gradient(column, context)
     column.prop(settings, "overlay_cavity")
     # Same gap as between this button and the panel's export button

@@ -93,8 +93,10 @@ You can use these Geometry Nodes attributes to pick out specific layers, or spec
 ## Limitations
 - Only supports relative extrusion: the export writes `G90` and `M83` after the start G-code,
   whatever the start code or its macros left.
-- Assumes 1.75 mm filament.
-- The .gcode file is saved next to the current .blend file.
+- Only supports 1.75 mm filament. The export stops if the settings in the start G-code (as
+  written by Bambu Studio or OrcaSlicer) are for another size, such as 2.85 mm.
+- The file is saved next to the current .blend file: a `.gcode.3mf` for Bambu Lab printers,
+  a `.gcode` for the rest.
 - This is not a slicer: it exports toolpaths you build in Blender, not an STL.
 
 ## Credits

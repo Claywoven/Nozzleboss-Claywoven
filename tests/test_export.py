@@ -6,7 +6,7 @@ Run all tests:  tests/run.sh
 Run this one:   blender --background --factory-startup --python-exit-code 1 \
                     --python tests/test_export.py
 """
-import sys, os, importlib, re
+import sys, os, importlib, re, zipfile
 import bpy
 import numpy as np
 
@@ -609,6 +609,9 @@ while node.bl_idname == "NodeReroute":
     node = node.inputs[0].links[0].from_node
 node.string = " \n"
 expect_error("No Start / End code: the Start_G_code String on the printer 'printer' is empty")
+# start code for another filament size: E would be worked out for 1.75 mm
+node.string = "G28\n; filament_diameter = 2.85"
+expect_error("on the printer 'printer' is for 2.85 mm filament, but the export only supports 1.75 mm")
 
 # Start/End count only when their bundle is wired to the printer tree's
 # Export Settings output
@@ -736,6 +739,33 @@ assert bpy.ops.wm.gcode_export() == {'FINISHED'}
 assert open(GCODE).read() == out
 assert sol.show_viewport
 low.modifiers.remove(sol)
+
+# 10a. a Bambu Lab printer gets a .gcode.3mf with the same G-code inside, and
+# a plain .gcode with a warning when its start code can't be described
+bambu_start = next(n for tree in (m.node_group for m in bpy.data.objects["printer"].modifiers)
+                   for n in tree.nodes if getattr(n, "string", "").startswith("G28 ;printer start"))
+plain_start = bambu_start.string
+CONFIG = "\n".join(("; CONFIG_BLOCK_START", "; printer_model = Bambu Lab H2S", "; nozzle_diameter = 0.8",
+                    "; nozzle_volume_type = High Flow", "; extruder_type = Direct Drive",
+                    "; filament_map = 1", "; filament_ids = GFG01", "; filament_type = PETG",
+                    "; filament_colour = #C52C18", "; filament_diameter = 1.75",
+                    "; filament_density = 1.25", "; CONFIG_BLOCK_END", ""))
+bambu_start.string = CONFIG + plain_start
+os.remove(GCODE)
+rep = Reporter()
+assert nb.export.export_gcode(bpy.context, rep) == {'FINISHED'}
+assert rep.reports[-1][0] == {'INFO'} and GCODE + ".3mf" in rep.reports[-1][1], rep.reports
+assert not os.path.exists(GCODE), "only the .gcode.3mf is written"
+with zipfile.ZipFile(GCODE + ".3mf") as archive:
+    assert archive.read("Metadata/plate_1.gcode").decode() == CONFIG + out
+    assert 'volume_type="High Flow"' in archive.read("Metadata/slice_info.config").decode()
+os.remove(GCODE + ".3mf")
+bambu_start.string = CONFIG.replace("H2S", "Z9") + plain_start
+rep = Reporter()
+assert nb.export.export_gcode(bpy.context, rep) == {'FINISHED'}
+assert rep.reports[-1][0] == {'WARNING'} and "Bambu Lab Z9" in rep.reports[-1][1], rep.reports
+assert os.path.exists(GCODE) and not os.path.exists(GCODE + ".3mf")
+bambu_start.string = plain_start
 
 # 10b. a number at the start of the name sets the print order
 names = ("10.Cup", "010 Cup", "2.5_Lid", "30-Base", "01.G-code", "2.5.Lid", "3D Logo", "Cup")

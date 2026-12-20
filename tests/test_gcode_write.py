@@ -191,4 +191,12 @@ for values, available in (({"a": 1.0, "b": 2}, "available: {a}, {b}"), ({}, "ava
     else:
         raise AssertionError("an unknown placeholder must be an error")
 
+# the filament size in a slicer's settings: only 1.75 mm (or measured near it) is supported
+for text, diameter in (("G28\n", None), ("; filament_diameter = 1.75\n", None),
+                       ("; filament_diameter: 1.75,1.75\n", None), ("; filament_diameter = 1.72\n", None),
+                       ('; filament_diameter_map = ""\n', None), ("; filament_diameter =\nG1 X285\n", None),
+                       ("G28\n; filament_diameter = 2.85\nG1 X1\n", 2.85), ("; filament_diameter: 3\n", 3.0),
+                       ("; filament_diameter = 1.75,2.85\n", 2.85)):
+    assert gw.other_filament(text) == diameter, (text, gw.other_filament(text))
+
 print("ALL OK")

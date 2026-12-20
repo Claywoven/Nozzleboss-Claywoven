@@ -5,7 +5,7 @@ count, print order) rather than a saved copy of the output.
 
 Skipped when Design/ isn't there (the public repo). Run: tests/run.sh
 """
-import sys, os, importlib, re, shutil, tempfile
+import sys, os, importlib, re, shutil, tempfile, zipfile
 import bpy
 import numpy as np
 
@@ -68,7 +68,10 @@ def main():
     assert rep.reports[-1][0] == {'INFO'}, rep.reports
     assert (len(bpy.data.objects), len(bpy.data.meshes)) == counts, "export must not add data"
 
-    text = open(os.path.join(here, "dev_assets.gcode")).read()
+    # a Bambu Lab printer, so the G-code is inside a .gcode.3mf
+    assert not os.path.exists(os.path.join(here, "dev_assets.gcode"))
+    with zipfile.ZipFile(os.path.join(here, "dev_assets.gcode.3mf")) as archive:
+        text = archive.read("Metadata/plate_1.gcode").decode()
     start, end = gcode_source.start_end(printer)
     assert text.startswith(start) and text.rstrip().endswith(end.rstrip())
     body = text[len(start):len(text) - len(end)].splitlines()
@@ -85,6 +88,11 @@ def main():
     for pattern in (r"nan|inf", r"\bF0\b", r"^G1 ?$", r"^G1 E"):
         bad = [l for l in body if re.search(pattern, l) and l not in retraction_lines]
         assert not bad, (pattern, bad[:3])
+
+    # speeds keep their decimals from the printer to the faces
+    assert nb.overlay.evaluated_mesh(printer).attributes["print_speed"].data_type == 'FLOAT'
+    for target in targets:
+        assert nb.overlay.evaluated_mesh(target).attributes["speed_value"].data_type == 'FLOAT', target.name
 
     # travels at the printer's travel speed (mm/s -> mm/min)
     travel_F = round(nb.printer.printer_value(printer, "travel_speed") * 60)
